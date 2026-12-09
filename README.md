@@ -42,7 +42,17 @@ proxypulse check \
 proxypulse from-clash ./clash-profile.yaml --runs 5 --limit 3 --format json
 ```
 
-### Example Output
+#
+### 3. Optional AI-assisted diagnosis with xAI Grok API
+
+```bash
+export XAI_API_KEY="your-xai-api-key"
+proxypulse check --proxy http://127.0.0.1:18808 --targets grok,x,github --grok-diagnose --grok-model grok-4
+```
+
+Only redacted metrics (zero proxy passwords or tokens) are sent to `https://api.x.ai/v1/chat/completions` to generate concise stability and routing recommendations.
+
+## Example Output
 
 ```text
 === US-ATT-Austin (http://127.0.0.1:18808) ===

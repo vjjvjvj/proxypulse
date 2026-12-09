@@ -122,6 +122,7 @@ def load_clash_file(path: str | Path) -> List[ClashProxy]:
 
 
 import json
+import os
 import statistics
 import time
 import urllib.error
@@ -439,6 +440,73 @@ from typing import Dict, List, Optional, Sequence
 
 
 
+
+
+GROK_CHAT_URL = "https://api.x.ai/v1/chat/completions"
+DEFAULT_GROK_MODEL = "grok-4"
+
+
+def diagnose_with_grok(
+    reports: Sequence[ProxyReport],
+    *,
+    api_key: str,
+    model: str = DEFAULT_GROK_MODEL,
+    endpoint: str = GROK_CHAT_URL,
+    timeout: float = 25.0,
+) -> str:
+    """Ask xAI Grok API for concise egress health & routing recommendations based on redacted reports."""
+    if not api_key:
+        raise ValueError("XAI_API_KEY is required for --grok-diagnose")
+    summary_payload = [
+        {
+            "label": r.label,
+            "exit_ip": r.ip_meta.ip,
+            "classification": r.ip_meta.classification,
+            "isp": r.ip_meta.isp,
+            "country": r.ip_meta.country,
+            "loss_pct": r.loss_pct,
+            "median_ms": r.median_ms,
+            "p95_ms": r.p95_ms,
+            "ip_sticky": r.ip_sticky,
+            "targets": [{"name": t.name, "ok": t.ok, "status": t.http_status, "ms": t.latency_ms} for t in r.targets],
+        }
+        for r in reports
+    ]
+    body = json.dumps(
+        {
+            "model": model,
+            "temperature": 0.2,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "You are a concise network reliability engineer. Analyze proxy benchmark JSON and return 3 short actionable bullet points on stability, IP classification, and AI API routing.",
+                },
+                {
+                    "role": "user",
+                    "content": json.dumps(summary_payload, ensure_ascii=False),
+                },
+            ],
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        endpoint,
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": DEFAULT_UA,
+        },
+        method="POST",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=timeout) as resp:
+        data = json.loads(resp.read(131072).decode("utf-8", "replace"))
+    choices = data.get("choices") or []
+    if not choices:
+        return "No diagnosis returned by Grok API."
+    return str(choices[0].get("message", {}).get("content", "")).strip()
+
+
 def resolve_targets(spec: Optional[str]) -> Dict[str, str]:
     if not spec:
         return {}
@@ -479,6 +547,8 @@ def build_parser() -> argparse.ArgumentParser:
         )
         p.add_argument("--no-meta", action="store_true", help="Skip ASN/ISP metadata lookup")
         p.add_argument("--format", choices=("text", "json", "markdown"), default="text", help="Output format")
+        p.add_argument("--grok-diagnose", action="store_true", help="Send redacted benchmark summary to xAI Grok API (requires XAI_API_KEY)")
+        p.add_argument("--grok-model", default=DEFAULT_GROK_MODEL, help="xAI Grok model name (default: grok-4)")
 
     p_check = sub.add_parser("check", help="Benchmark a single proxy URL or direct egress")
     p_check.add_argument("--proxy", default="", help="Proxy URL (e.g. http://127.0.0.1:7890). Omit for DIRECT egress.")
@@ -541,6 +611,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(format_markdown(reports))
     else:
         print(format_text(reports))
+    if getattr(args, "grok_diagnose", False):
+        api_key = os.environ.get("XAI_API_KEY", "").strip()
+        if not api_key:
+            print("Error: --grok-diagnose requires XAI_API_KEY environment variable.", file=sys.stderr)
+            return 2
+        try:
+            diagnosis = diagnose_with_grok(reports, api_key=api_key, model=args.grok_model)
+            print("\n--- Grok AI Diagnosis ---")
+            print(diagnosis)
+        except Exception as exc:
+            print(f"Grok diagnosis error: {exc}", file=sys.stderr)
     return 0 if any(r.runs_succeeded > 0 for r in reports) else 1
 
 

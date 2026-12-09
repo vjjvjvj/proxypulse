@@ -7,7 +7,7 @@ import json
 import threading
 import unittest
 
-from proxypulse import check_proxy, classify_ip, percentile
+from proxypulse import check_proxy, classify_ip, diagnose_with_grok, percentile
 from proxypulse import parse_clash_proxies, redact_proxy_url
 from proxypulse import resolve_targets
 from proxypulse import format_json, format_markdown, format_text
@@ -32,6 +32,20 @@ class _MockHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(b"blocked")
         else:
             self.send_response(404)
+            self.end_headers()
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        _ = self.rfile.read(length)
+        if self.path == "/v1/chat/completions" and self.headers.get("Authorization") == "Bearer test-xai-key":
+            body = json.dumps({"choices": [{"message": {"content": "- Stability looks healthy (0% loss)."}}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(401)
             self.end_headers()
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
@@ -115,6 +129,14 @@ proxy-groups:
         self.assertIn("| LOCAL-MOCK |", format_markdown([report]))
         parsed = json.loads(format_json([report]))
         self.assertEqual(parsed["runs_succeeded"], 3)
+
+    def test_grok_diagnose_mock(self) -> None:
+        base = f"http://127.0.0.1:{self.port}"
+        report = check_proxy(None, label="MOCK", runs=2, ip_echo_url=f"{base}/ip", lookup_ip_meta=False)
+        diag = diagnose_with_grok([report], api_key="test-xai-key", endpoint=f"{base}/v1/chat/completions")
+        self.assertIn("Stability looks healthy", diag)
+        with self.assertRaises(ValueError):
+            diagnose_with_grok([report], api_key="")
 
 
 if __name__ == "__main__":
